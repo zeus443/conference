@@ -1307,7 +1307,7 @@ My Books</b><button class="xx" data-close>✕</button></div>
         import { Reflector } from "three/addons/objects/Reflector.js";
         import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
         /* ================= CONFIG ================= */
-        const VIDEO = { width: 640, height: 480, fps: 12, maxBitrate: 450000 };
+        const VIDEO = (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || matchMedia("(pointer:coarse)").matches) ? { width: 480, height: 360, fps: 10, maxBitrate: 300000 } : { width: 640, height: 480, fps: 12, maxBitrate: 450000 };
         const SCREEN_BITRATE = 700000, SCREEN_FPS = 10;
         const REQUIRED_WINS = 0; /* wins needed to enter the upper floor */
         const ROOM = "CSWFR", LOGIN_KEY = "focus_hall_login", STATS_KEY = "focus_hall_stats_", REMOTE_KEY = "focus_hall_remote_profiles";
@@ -1451,22 +1451,33 @@ My Books</b><button class="xx" data-close>✕</button></div>
 
         /* ================= THREE.JS WORLD — LIBRARY ================= */
         const canvas = $("c3d");
-        const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance", stencil: false, depth: true });
+        /* ---- performance profile: phones / weak devices get a lighter renderer ----
+           Force with  ?quality=low  or  ?quality=high  in the page URL. */
+        const PERF_Q = new URLSearchParams(location.search).get("quality");
+        const PERF_MOBILE = matchMedia("(pointer:coarse)").matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(screen.width, screen.height) < 700;
+        const PERF_WEAK = (navigator.deviceMemory && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
+        const PERF_LOW = PERF_Q === "low" || (PERF_Q !== "high" && (PERF_MOBILE || PERF_WEAK));
+        const PR_MAX = PERF_LOW ? 1.25 : 2, PR_MIN = PERF_LOW ? .6 : 1;
+        const renderer = new THREE.WebGLRenderer({ canvas, antialias: PERF_LOW, powerPreference: "high-performance", stencil: false, depth: true });
         // Keep GPU cost predictable on laptops and integrated graphics.
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, PR_MAX));
         renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.08;
-        // The scene uses layered materials, emissive details and rugs for depth; realtime
-        // shadow maps were the largest recurring GPU cost, so they are intentionally off.
-        renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        // Realtime shadow maps and post-processing are the largest GPU costs: both are disabled on phones / weak devices (PERF_LOW).
+        renderer.shadowMap.enabled = !PERF_LOW; renderer.shadowMap.type = THREE.PCFShadowMap;
         const ENV = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), .04).texture;
         const scene = new THREE.Scene();
         scene.background = new THREE.Color(0x120d12); scene.fog = new THREE.Fog(0x120d12, 24, 55);
         const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 100); camera.rotation.order = "YXZ";
-        const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: 4, depthBuffer: true, stencilBuffer: false }));
+        let composer;
+        if (PERF_LOW) {   // no post-processing (HalfFloat + MSAA + bloom) on phones: render straight to the screen
+            composer = { render() { renderer.render(scene, camera); }, setPixelRatio() { }, setSize() { } };
+        } else {
+        composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: 4, depthBuffer: true, stencilBuffer: false }));
         composer.addPass(new RenderPass(scene, camera)); composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .3, .6, .86)); composer.addPass(new OutputPass());
+        }
         const hemi = new THREE.HemisphereLight(0xffe2bd, 0x2a1d33, 1.0); scene.add(hemi);
-        const moon = new THREE.DirectionalLight(0xc4cfff, .95); moon.position.set(-6, 10, 8); moon.castShadow = true;
-        { const c = moon.shadow.camera; c.left = -15; c.right = 15; c.top = 15; c.bottom = -15; c.near = 1; c.far = 60; } moon.shadow.bias = -.0004; moon.shadow.normalBias = .03; moon.shadow.mapSize.set(2048, 2048); moon.shadow.radius = 4;
+        const moon = new THREE.DirectionalLight(0xc4cfff, .95); moon.position.set(-6, 10, 8); moon.castShadow = !PERF_LOW;
+        { const c = moon.shadow.camera; c.left = -15; c.right = 15; c.top = 15; c.bottom = -15; c.near = 1; c.far = 60; } moon.shadow.bias = -.0004; moon.shadow.normalBias = .03; moon.shadow.mapSize.set(1024, 1024); moon.shadow.radius = 4;
         moon.target.position.set(0, 0, 6); scene.add(moon.target); scene.add(moon);
 
         const envMats = []; const mat = (c, o = {}) => { const m = new THREE.MeshStandardMaterial({ color: c, roughness: .66, envMap: ENV, envMapIntensity: .45, bumpMap: GRAIN, bumpScale: .35, ...o }); envMats.push(m); return m; };
@@ -1474,7 +1485,7 @@ My Books</b><button class="xx" data-close>✕</button></div>
         function cyl(rt, rb, h, c, x, y, z, parent = scene, o = {}) { const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, 56), mat(c, o)); m.position.set(x, y, z); parent.add(m); return m; }
         function cu(w, h, d, c, x, y, z, p) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: c, roughness: .65 })); m.position.set(x, y, z); p.add(m); return m; }
         const cvs = (w, h, fn) => { const c = document.createElement("canvas"); c.width = w; c.height = h; fn(c.getContext("2d"), w, h); return c; };
-        const ctex = (c, rx = 1, ry = 1) => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy()); return t; };
+        const ctex = (c, rx = 1, ry = 1) => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = Math.min(PERF_LOW ? 2 : 16, renderer.capabilities.getMaxAnisotropy()); return t; };
 
         /* ---- detail helpers: triplanar UVs, wood grain, woven upholstery ---- */
         const triUV = (g, k = 3) => { const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv; for (let i = 0; i < p.count; i++) { const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i)); let u, v; if (ay >= ax && ay >= az) { u = p.getX(i); v = p.getZ(i); } else if (ax >= az) { u = p.getZ(i); v = p.getY(i); } else { u = p.getX(i); v = p.getY(i); } uv.setXY(i, u * k, v * k); } uv.needsUpdate = true; return g; };
@@ -2069,7 +2080,7 @@ const BOOK_TITLES = [
                 let fs2 = 16; c.font = `${fs2}px ${fam}`; const w1 = c.measureText(author).width; if (w1 > 100) { fs2 = Math.max(9, fs2 * 100 / w1); c.font = `${fs2}px ${fam}`; }
                 c.fillStyle = ink2; c.fillText(author, 0, 0); c.restore();
             }
-            const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy()); t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true; return t;
+            const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(PERF_LOW ? 2 : 16, renderer.capabilities.getMaxAnisotropy()); t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true; return t;
         })();
         const bookGeo = new THREE.BoxGeometry(1, 1, 1), tileAttr = new THREE.InstancedBufferAttribute(new Float32Array(5200 * 2), 2);
         bookGeo.setAttribute("aTile", tileAttr);
@@ -2626,7 +2637,7 @@ const BOOK_TITLES = [
         }
         setInterval(() => { if (bkKey !== bookKey()) loadBooks(); if (exam && Date.now() >= exam.end) finishExam(); else examUI(); }, 250);
         examUI();
-        let fcount = 0, ft = 16, prNow = Math.min(window.devicePixelRatio || 1, 2), prT = 0;
+        let fcount = 0, ft = 16, prNow = Math.min(window.devicePixelRatio || 1, PR_MAX), prT = 0;
         function extraTick(now, dt) {
             examG.visible = level === 0 && px > 4.5;
             const d = new Date(); if (clockMin) { clockMin.rotation.z = -(d.getMinutes() + d.getSeconds() / 60) / 60 * 6.283; clockHr.rotation.z = -((d.getHours() % 12) + d.getMinutes() / 60) / 12 * 6.283; }
@@ -2640,7 +2651,7 @@ const BOOK_TITLES = [
                 else if (px > 12.8) h.textContent = exam ? "Exam in progress · take a seat (E) · good luck 🍀" : "Exam Hall · take a seat (E) · set the timer with the Exam button";
             }
             ft += (dt * 1000 - ft) * .05;
-            if (now - prT > 4000) { const cap = Math.min(window.devicePixelRatio || 1, 2); let n = prNow; if (ft > 34 && prNow > 1) n = Math.max(1, prNow - .15); else if (ft < 19 && prNow < cap) n = Math.min(cap, prNow + .1); if (n !== prNow) { prNow = n; renderer.setPixelRatio(n); composer.setPixelRatio(n); composer.setSize(innerWidth, innerHeight); prT = now; ft = 17; } }
+            if (now - prT > 4000) { const cap = Math.min(window.devicePixelRatio || 1, PR_MAX); let n = prNow; if (ft > 30 && prNow > PR_MIN) n = Math.max(PR_MIN, prNow - .15); else if (ft < 19 && prNow < cap) n = Math.min(cap, prNow + .1); if (n !== prNow) { prNow = n; renderer.setPixelRatio(n); composer.setPixelRatio(n); composer.setSize(innerWidth, innerHeight); prT = now; ft = 17; } }
         }
 
         /* ---- avatars ---- */
@@ -3324,7 +3335,7 @@ const SKIN_BUMP = ctex(cvs(512, 512, c => {
                 setStatus(denied ? "Camera access is required: study time is only recorded while your face is visible." : e.message, true);
                 $("studyBtn").disabled = false; updateStudyUI(); return;
             }
-            isStudying = true; startStudyClock(); lastFaceSeen = 0; faceTimer = setInterval(faceTick, 700); faceTick();
+            isStudying = true; startStudyClock(); lastFaceSeen = 0; faceTimer = setInterval(faceTick, PERF_LOW ? 1500 : 700); faceTick();
             updateStudyUI(); $("studyBtn").disabled = false; setStatus("Study session started. Time records while your face is visible.");
         }
         function stopStudy() {
